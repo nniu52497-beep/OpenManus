@@ -5,9 +5,9 @@ from pathlib import Path
 from typing import Any, DefaultDict, List, Literal, Optional, get_args
 
 from app.config import config
-from app.exceptions import ToolError
+from app.exceptions import ToolError, ToolValidationError
 from app.tool import BaseTool
-from app.tool.base import CLIResult, ToolResult
+from app.tool.base import CLIResult, SideEffectType, ToolResult
 from app.tool.file_operators import (
     FileOperator,
     LocalFileOperator,
@@ -98,18 +98,47 @@ class StrReplaceEditor(BaseTool):
         },
         "required": ["command", "path"],
     }
+    workspace_root: Optional[PathLike] = None
     _file_history: DefaultDict[PathLike, List[str]] = defaultdict(list)
-    _local_operator: LocalFileOperator = LocalFileOperator()
-    _sandbox_operator: SandboxFileOperator = SandboxFileOperator()
 
     # def _get_operator(self, use_sandbox: bool) -> FileOperator:
     def _get_operator(self) -> FileOperator:
-        """Get the appropriate file operator based on execution mode."""
-        return (
-            self._sandbox_operator
-            if config.sandbox.use_sandbox
-            else self._local_operator
-        )
+        """Get the appropriate file operator based on execution mode.
+
+        Local operator reuses LocalFileOperator with the configured
+        workspace_root (default: project workspace). Remote sandbox mode
+        keeps SandboxFileOperator unchanged.
+        """
+        if config.sandbox.use_sandbox:
+            return SandboxFileOperator()
+        return LocalFileOperator(workspace_root=self.workspace_root)
+
+    def get_side_effect(self, arguments: Any = None) -> SideEffectType:
+        """view 为只读；其余命令保守归类为非幂等写。"""
+        if isinstance(arguments, dict) and arguments.get("command") == "view":
+            return "read_only"
+        return "non_idempotent_write"
+
+    def validate_tool_arguments(self, arguments: dict) -> None:
+        """条件必填字段的执行前校验（复用 BaseTool 的校验架构）。"""
+        command = arguments.get("command")
+        required_by_command = {
+            "create": ("file_text",),
+            "str_replace": ("old_str",),
+            "insert": ("insert_line", "new_str"),
+        }
+        missing = [
+            field
+            for field in required_by_command.get(command, ())
+            if arguments.get(field) is None
+        ]
+        if missing:
+            names = ", ".join(missing)
+            raise ToolValidationError(
+                f"Missing required argument(s) for command '{command}': {names}",
+                "MISSING_REQUIRED_ARGUMENT",
+                f"Provide {names} when using command '{command}'.",
+            )
 
     async def execute(
         self,
@@ -215,21 +244,45 @@ class StrReplaceEditor(BaseTool):
             # File handling
             return await self._view_file(path, operator, view_range)
 
-    @staticmethod
-    async def _view_directory(path: PathLike, operator: FileOperator) -> CLIResult:
-        """Display directory contents."""
+    async def _view_directory(self, path: PathLike, operator: FileOperator) -> CLIResult:
+        """Display directory contents.
+
+        Local mode lists via pure Python (respects workspace boundary, avoids
+        shell command concatenation). Sandbox mode keeps the shell `find`.
+        """
+        if isinstance(operator, LocalFileOperator):
+            return self._list_local_directory(operator._resolve_path(path))
+
         find_cmd = f"find {path} -maxdepth 2 -not -path '*/\\.*'"
-
-        # Execute command using the operator
         returncode, stdout, stderr = await operator.run_command(find_cmd)
-
         if not stderr:
             stdout = (
                 f"Here's the files and directories up to 2 levels deep in {path}, "
                 f"excluding hidden items:\n{stdout}\n"
             )
-
         return CLIResult(output=stdout, error=stderr)
+
+    @staticmethod
+    def _list_local_directory(root: Path) -> CLIResult:
+        """List a local directory up to 2 levels deep, excluding hidden entries."""
+        lines = [str(root)]
+        try:
+            children = sorted(root.iterdir(), key=lambda p: p.name)
+        except OSError as e:
+            return CLIResult(error=str(e))
+        for child in children:
+            if child.name.startswith("."):
+                continue
+            lines.append(str(child))
+            if child.is_dir() and not child.is_symlink():
+                try:
+                    grandchildren = sorted(child.iterdir(), key=lambda p: p.name)
+                except OSError:
+                    continue
+                for grand in grandchildren:
+                    if not grand.name.startswith("."):
+                        lines.append(str(grand))
+        return CLIResult(output="\n".join(lines) + "\n")
 
     async def _view_file(
         self,

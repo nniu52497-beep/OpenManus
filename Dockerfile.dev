@@ -1,0 +1,21 @@
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/workspace
+
+WORKDIR /workspace
+
+# 安装基础进程查看工具（后面做子进程超时防僵尸实验会用到）
+RUN apt-get update && apt-get install -y --no-install-recommends procps \
+    && rm -rf /var/lib/apt/lists/*
+
+# 只装轻量核心依赖，全部封死在容器镜像内
+# 说明：app/tool/__init__.py 会急切实例化全部工具，导致 import app.tool.*
+# 时连带拉入 structlog / docker(沙盒链) / requests+bs4 / 三大搜索引擎库，
+# 因此这里补上这些“import 闭包必需”的依赖，保证 tests/practice 能 import 目标模块。
+RUN pip install --no-cache-dir \
+    pytest pytest-asyncio pydantic pydantic-settings loguru tenacity \
+    structlog docker requests beautifulsoup4 \
+    googlesearch-python duckduckgo_search baidusearch \
+    jsonschema~=4.23.0

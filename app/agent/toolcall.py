@@ -10,6 +10,7 @@ from app.logger import logger
 from app.prompt.toolcall import NEXT_STEP_PROMPT, SYSTEM_PROMPT
 from app.schema import TOOL_CHOICE_TYPE, AgentState, Message, ToolCall, ToolChoice
 from app.tool import CreateChatCompletion, Terminate, ToolCollection
+from app.tool.base import ToolFailure
 
 
 TOOL_CALL_REQUIRED = "Tool calls required but none provided"
@@ -218,6 +219,10 @@ class ToolCallAgent(ReActAgent):
     async def _handle_special_tool(self, name: str, result: Any, **kwargs):
         """Handle special tool execution and state changes"""
         if not self._is_special_tool(name):
+            return
+
+        # 失败的工具结果（ToolFailure）不得触发任务终止
+        if isinstance(result, ToolFailure):
             return
 
         if self._should_finish_execution(name=name, result=result, **kwargs):

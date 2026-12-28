@@ -8,6 +8,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl \
 
 COPY . .
 
+ENV UV_CONCURRENT_DOWNLOADS=4 \
+    UV_HTTP_TIMEOUT=120 \
+    UV_DEFAULT_INDEX=https://pypi.mirrors.ustc.edu.cn/simple/ \
+    UV_EXTRA_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/ \
+    UV_INDEX_STRATEGY=unsafe-best-match
 RUN uv pip install --system -r requirements.txt
 
 CMD ["bash"]

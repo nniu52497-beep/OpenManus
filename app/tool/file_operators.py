@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 from typing import Optional, Protocol, Tuple, Union, runtime_checkable
 
-from app.config import SandboxSettings
+from app.config import SandboxSettings, config
 from app.exceptions import ToolError
 from app.sandbox.client import SANDBOX_CLIENT
 
@@ -44,27 +44,55 @@ class LocalFileOperator(FileOperator):
 
     encoding: str = "utf-8"
 
+    def __init__(self, workspace_root: Optional[PathLike] = None):
+        """Init with optional workspace root (default: config.workspace_root)."""
+        self.workspace_root = Path(
+            workspace_root if workspace_root is not None else config.workspace_root
+        ).resolve()
+
+    def _resolve_path(self, path: PathLike) -> Path:
+        """Resolve `path` and enforce it stays inside workspace_root.
+
+        Relative paths resolve against workspace_root; `..` and symlinks
+        (including dangling / parent-dir symlinks) are fully resolved.
+        Raises ToolError if the resolved path escapes workspace_root.
+
+        The error message intentionally omits the resolved path and the
+        workspace root to avoid leaking internal real paths.
+        """
+        p = Path(path)
+        if not p.is_absolute():
+            p = self.workspace_root / p
+        resolved = p.resolve()
+        if not resolved.is_relative_to(self.workspace_root):
+            raise ToolError(
+                f"Path access denied: '{path}' is outside the allowed workspace"
+            )
+        return resolved
+
     async def read_file(self, path: PathLike) -> str:
         """Read content from a local file."""
+        resolved = self._resolve_path(path)
         try:
-            return Path(path).read_text(encoding=self.encoding)
+            return resolved.read_text(encoding=self.encoding)
         except Exception as e:
             raise ToolError(f"Failed to read {path}: {str(e)}") from None
 
     async def write_file(self, path: PathLike, content: str) -> None:
         """Write content to a local file."""
+        resolved = self._resolve_path(path)
         try:
-            Path(path).write_text(content, encoding=self.encoding)
+            resolved.write_text(content, encoding=self.encoding)
         except Exception as e:
             raise ToolError(f"Failed to write to {path}: {str(e)}") from None
 
     async def is_directory(self, path: PathLike) -> bool:
         """Check if path points to a directory."""
-        return Path(path).is_dir()
+        return self._resolve_path(path).is_dir()
 
     async def exists(self, path: PathLike) -> bool:
         """Check if path exists."""
-        return Path(path).exists()
+        return self._resolve_path(path).exists()
 
     async def run_command(
         self, cmd: str, timeout: Optional[float] = 120.0
